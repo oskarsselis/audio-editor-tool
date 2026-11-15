@@ -33,4 +33,4 @@ jobs:
           uv run --no-sync audio-editor-tool-gui --detach --no-window --port 8799
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8799/api/config && break; sleep 1; done
           curl -sf http://127.0.0.1:8799/api/config
-          curl -sf -X POST http://127.0.0.1:8799/api/quit
+          curl -sf -X POST -H "X-AET: 1" http://127.0.0.1:8799/api/quit

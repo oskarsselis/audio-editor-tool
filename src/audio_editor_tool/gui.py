@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlparse
 
 import numpy as np
 
-from . import audio_io
+from . import audio_io, download
 
 WORKDIR = Path(tempfile.mkdtemp(prefix="audio-editor-tool-"))
 SONGS: OrderedDict[str, dict] = OrderedDict()     # most recent last
@@ -317,9 +317,27 @@ def open_project(data: bytes) -> dict:
 
 # ---------------------------------------------------------------- HTTP
 
+def open_download(job_id: str) -> dict:
+    """Load a finished download into the editor."""
+    job = download.JOBS.get(job_id)
+    if not job or job.state != "done":
+        raise ValueError("The download is not finished.")
+    path = Path(job.path)
+    return _add_song(path.read_bytes(), path.name)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the console quiet
         pass
+
+    def _local(self) -> bool:
+        """Only this computer's own page may use the server.
+
+        The Host check stops DNS-rebinding pages; the X-AET header (which other
+        websites cannot send without permission) stops cross-site requests.
+        """
+        host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+        return host in ("127.0.0.1", "localhost")
 
     def _send(self, body: bytes, ctype: str, status=HTTPStatus.OK):
         self.send_response(status)
@@ -333,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(obj).encode(), "application/json", status)
 
     def do_GET(self):
+        if not self._local():
+            return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             html = resources.files("audio_editor_tool").joinpath("web/index.html").read_bytes()
@@ -342,6 +362,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[:2] == ["api", "result"] and parts[2] in RESULTS:
             return self._send(RESULTS[parts[2]]["wav"].read_bytes(), "audio/wav")
+        if len(parts) == 3 and parts[:2] == ["api", "download"] and parts[2] in download.JOBS:
+            return self._json(download.JOBS[parts[2]].status())
         if len(parts) == 4 and parts[:2] == ["api", "song"] and parts[3] == "audio" \
                 and parts[2] in SONGS:
             song = SONGS[parts[2]]
@@ -352,6 +374,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not self._local():
+            return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+        if path in ("/api/ping", "/api/bye"):            # sendBeacon cannot add headers
+            LIFE.ping() if path == "/api/ping" else LIFE.bye()
+            return self._json({})
+        if self.headers.get("X-AET") != "1":
+            return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
         if path == "/api/quit":                         # stop the app (used by tests)
             self._json({})
             LIFE.quit = True
@@ -360,9 +389,6 @@ class Handler(BaseHTTPRequestHandler):
             elif SERVER is not None:
                 threading.Thread(target=SERVER.shutdown, daemon=True).start()
             return
-        if path in ("/api/ping", "/api/bye"):
-            LIFE.ping() if path == "/api/ping" else LIFE.bye()
-            return self._json({})
         try:
             if path == "/api/load":
                 with LOCK:
@@ -371,6 +397,18 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     return self._json(open_project(body))
             req = json.loads(body or b"{}")
+            parts = path.strip("/").split("/")
+            if path == "/api/download":
+                job = download.start(req.get("url", ""), req.get("folder", ""),
+                                     req.get("format", "mp3"))
+                return self._json(job.status())
+            if len(parts) == 4 and parts[:2] == ["api", "download"]:
+                if parts[3] == "cancel":
+                    download.cancel(parts[2])
+                    return self._json({})
+                if parts[3] == "open":
+                    with LOCK:
+                        return self._json(open_download(parts[2]))
             handlers = {"/api/browse": browse, "/api/save": save_output,
                         "/api/project/save": save_project}
             if path in handlers:

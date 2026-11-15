@@ -9,6 +9,7 @@ Audio Editor Tool makes a short edit of a song. You select clips of the song. Th
 - [uv](https://docs.astral.sh/uv/). uv also installs Python.
 - [Git](https://git-scm.com/).
 - [ffmpeg](https://ffmpeg.org/). You must have ffmpeg to open and save MP3 and M4A files. WAV, FLAC, and OGG files do not need ffmpeg.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional). You must have yt-dlp to download audio from YouTube and other video sites.
 
 ## Install on Windows
 
@@ -31,8 +32,14 @@ Audio Editor Tool makes a short edit of a song. You select clips of the song. Th
    winget install -e --id Gyan.FFmpeg
    ```
 
-5. Close PowerShell. Then open a new PowerShell window.
-6. Download the tool and its dependencies:
+5. Optional: install yt-dlp. This command also installs Deno, which yt-dlp must have for YouTube:
+
+   ```powershell
+   winget install -e --id yt-dlp.yt-dlp
+   ```
+
+6. Close PowerShell. Then open a new PowerShell window.
+7. Download the tool and its dependencies:
 
    ```powershell
    cd $HOME\Documents
@@ -80,6 +87,7 @@ The editor opens in its own window. To stop the editor, close the window.
 |---|---|
 | **Open project**, **Save project**, **Save as** | A project file (`.aetproj`) contains the song, the clips, and all the settings. **Save as** saves the project to a new file. You can also drop a project file on the editor window. |
 | **Keys** | **Space** starts or stops the player that you clicked last: the song or the result. **Delete** removes the selected clip. **Ctrl+S** saves the project. |
+| **Download** | Downloads the audio of a video page, for example a YouTube video, as an MP3 or WAV file. Paste the URL, select the folder and the format, and click **Download**. The tool can open the file in the editor after the download. Download only audio that you have the right to use. |
 | **Snap** | Moves the clip edges to the nearest bar line, to the nearest beat, or to no grid (**Off**). |
 | **Sections** | The letters above the waveform show the song sections. The same letter shows similar music. |
 | **Clip buttons** | ▶ plays the clip one time. ⟳ plays the clip again and again. ↑ and ↓ change the play order. **+** adds a clip after the clip. ✕ removes the clip. |
@@ -111,7 +119,13 @@ Make an edit from two clips, with echo and swell effects and a fade-out:
 uv run audio-editor-tool song.mp3 -p 0:30-1:00,2:00-2:30 --fx echo,swell --end fade
 ```
 
-To see all the options, run `uv run audio-editor-tool --help`.
+Download the audio of a video page as an MP3 file into the `Music` folder:
+
+```bash
+uv run audio-editor-tool-download "URL" -o ~/Music -f mp3
+```
+
+To see all the options, run `uv run audio-editor-tool --help` or `uv run audio-editor-tool-download --help`.
 
 ## Troubleshooting
 
@@ -122,6 +136,8 @@ To see all the options, run `uv run audio-editor-tool --help`.
 | On Windows, the editor opens in the web browser, not in its own window. | Install the Microsoft Edge WebView2 Runtime. |
 | **Browse** does not open a folder dialog. | Type the folder path in **Save to**. |
 | The tool cannot save an MP3 file. | Install ffmpeg. Then start the editor again. |
+| **Download** shows that yt-dlp is not installed. | Install yt-dlp. Then start the editor again. |
+| **Download** shows that YouTube refused the download. | Update yt-dlp with `winget upgrade yt-dlp.yt-dlp`. Then try again. |
 
 ## Update
 

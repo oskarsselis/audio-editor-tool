@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import shutil
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -90,7 +91,8 @@ def test_gui_server_round_trip(demo):
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def post(url, data, headers=None):
-        req = urllib.request.Request(base + url, data=data, headers=headers or {}, method="POST")
+        req = urllib.request.Request(base + url, data=data, headers={"X-AET": "1", **(headers or {})},
+                                     method="POST")
         return json.load(urllib.request.urlopen(req))
 
     try:
@@ -255,7 +257,8 @@ def test_detach_keeps_running_after_launcher_exits():
     else:
         raise AssertionError("detached app did not start")
     assert info["app"] == "audio-editor-tool"
-    urllib.request.urlopen(urllib.request.Request(url + "/api/quit", data=b"", method="POST"))
+    urllib.request.urlopen(urllib.request.Request(url + "/api/quit", data=b"", method="POST",
+                                                  headers={"X-AET": "1"}))
     for _ in range(20):
         try:
             urllib.request.urlopen(url + "/api/config", timeout=1)
@@ -263,3 +266,151 @@ def test_detach_keeps_running_after_launcher_exits():
         except OSError:
             return
     raise AssertionError("app did not stop after quit")
+
+
+# ---------------------------------------------------------------- download (yt-dlp)
+
+FAKE_YTDLP = r"""
+import shutil, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+folder = Path(args[args.index("--paths") + 1]); fmt = args[args.index("--audio-format") + 1]
+url = args[args.index("--") + 1]
+vid = url.rsplit("=", 1)[-1]
+if vid == "fail":
+    (folder / "Song [fail].webm.part").write_bytes(b"x")
+    print("WARNING: something harmless")
+    print("ERROR: [youtube] fail: Video unavailable. This video is private", flush=True)
+    sys.exit(1)
+if vid == "slow":
+    (folder / "Song [slow].webm.part").write_bytes(b"x")
+    print("[progress]  10.0%", flush=True)
+    time.sleep(60)
+for p in (0, 37.5, 100):
+    print(f"[progress] \x1b[0;94m{p:5.1f}%\x1b[0m", flush=True)
+out = folder / f"Song [{vid}].{fmt}"
+shutil.copy(sys.argv[0].replace("fake_ytdlp.py", "src.wav"), out)
+print(f"[file] {out}", flush=True)
+"""
+
+
+@pytest.fixture
+def fake_ytdlp(tmp_path, monkeypatch, demo):
+    from audio_editor_tool import download
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "fake_ytdlp.py").write_text(FAKE_YTDLP)
+    shutil.copy(demo[0], tools / "src.wav")
+    monkeypatch.setattr(download, "find_ytdlp", lambda: [sys.executable, str(tools / "fake_ytdlp.py")])
+    monkeypatch.setattr(download, "find_ffmpeg", lambda: "ffmpeg")
+    out = tmp_path / "downloads"
+    out.mkdir()
+    return download, out
+
+
+def _wait(job, seconds=30):
+    import time
+    end = time.time() + seconds
+    while job.state == "running" and time.time() < end:
+        time.sleep(0.05)
+    return job
+
+
+def test_download_success(fake_ytdlp):
+    download, out = fake_ytdlp
+    job = _wait(download.start("https://www.youtube.com/watch?v=abc", str(out), "wav"))
+    assert job.state == "done", job.error
+    assert job.percent == 100 and Path(job.path) == out / "Song [abc].wav"
+
+
+def test_download_error_is_explained_and_partial_files_removed(fake_ytdlp):
+    download, out = fake_ytdlp
+    job = _wait(download.start("https://www.youtube.com/watch?v=fail", str(out)))
+    assert job.state == "error"
+    assert job.error.startswith("The video is not available") and "private" in job.error
+    assert list(out.iterdir()) == []
+
+
+def test_download_cancel(fake_ytdlp):
+    import time
+    download, out = fake_ytdlp
+    job = download.start("https://www.youtube.com/watch?v=slow", str(out))
+    for _ in range(100):
+        if job.percent:
+            break
+        time.sleep(0.05)
+    download.cancel(job.id)
+    assert _wait(job).state == "cancelled"
+    assert list(out.iterdir()) == []
+
+
+def test_download_checks_before_starting(tmp_path, monkeypatch):
+    from audio_editor_tool import download
+    with pytest.raises(download.DownloadError, match="valid web address"):
+        download.start("youtube video", str(tmp_path))
+    with pytest.raises(download.DownloadError, match="Folder not found"):
+        download.start("https://youtu.be/x", str(tmp_path / "missing"))
+    monkeypatch.setattr(download, "find_ytdlp", lambda: None)
+    with pytest.raises(download.DownloadError, match="winget install yt-dlp.yt-dlp"):
+        download.start("https://youtu.be/x", str(tmp_path))
+    monkeypatch.setattr(download, "find_ytdlp", lambda: ["yt-dlp"])
+    monkeypatch.setattr(download, "find_ffmpeg", lambda: None)
+    with pytest.raises(download.DownloadError, match="ffmpeg is not installed"):
+        download.start("https://youtu.be/x", str(tmp_path))
+
+
+def test_download_error_messages():
+    from audio_editor_tool.download import explain
+    js = ["WARNING: [youtube] No supported JavaScript runtime could be found",
+          "ERROR: [youtube] x: Requested format is not available"]
+    assert "Deno" in explain(js, 1)
+    assert "not supported" in explain(["ERROR: Unsupported URL: https://a.b/c"], 1)
+    assert "refused" in explain(["ERROR: [youtube] x: Sign in to confirm you're not a bot"], 1)
+    assert "without usable audio" in explain(
+        ["ERROR: Postprocessing: WARNING: unable to obtain file audio codec with ffprobe"], 1)
+    assert "ffmpeg is not installed" in explain(
+        ["ERROR: Postprocessing: ffprobe and ffmpeg not found."], 1)
+    assert "Network problem" in explain(["ERROR: [Errno 11001] getaddrinfo failed"], 1)
+    assert "exit code 3" in explain([], 3)
+
+
+def test_gui_download_and_security(fake_ytdlp):
+    import time
+    from http.server import ThreadingHTTPServer
+    from audio_editor_tool import gui
+    _, out = fake_ytdlp
+    server = ThreadingHTTPServer(("127.0.0.1", 0), gui.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def post(path, body, headers=None):
+        req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        return json.load(urllib.request.urlopen(req))
+
+    try:
+        # requests without the page's header (another website) or from another host are refused
+        for headers in ({}, {"X-AET": "1", "Host": "evil.example:80"}):
+            try:
+                post("/api/download", {"url": "https://youtu.be/abc", "folder": str(out)}, headers)
+                raise AssertionError("request was not refused")
+            except urllib.error.HTTPError as e:
+                assert e.code == 403
+        ok = {"X-AET": "1"}
+        job = post("/api/download", {"url": "https://youtu.be/v=abc", "folder": str(out),
+                                     "format": "wav"}, ok)
+        for _ in range(200):
+            st = json.load(urllib.request.urlopen(f"{base}/api/download/{job['id']}"))
+            if st["state"] != "running":
+                break
+            time.sleep(0.05)
+        assert st["state"] == "done", st
+        song = post(f"/api/download/{job['id']}/open", {}, ok)
+        assert song["name"] == "Song [abc].wav" and song["bars"]
+        try:
+            post("/api/download", {"url": "nope", "folder": str(out)}, ok)
+            raise AssertionError("bad URL accepted")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400 and "valid web address" in json.load(e)["error"]
+    finally:
+        server.shutdown()

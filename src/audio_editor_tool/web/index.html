@@ -91,6 +91,18 @@
   .wave-wrap { border-radius: 6px; outline: 1px solid transparent; outline-offset: 3px; }
   .wave-wrap.active { outline-color: #3a4e85; }
   header .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
+  .modal { position: fixed; inset: 0; background: rgba(8,10,14,.66); display: none; align-items: center;
+           justify-content: center; z-index: 9; }
+  .modal.show { display: flex; }
+  .mbox { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px;
+          width: min(680px, calc(100vw - 32px)); }
+  .mbox h3 { margin: 0 0 14px; font-size: 16px; }
+  .mbox .ml { width: 64px; color: var(--muted); }
+  #dlUrl, #dlFolder { flex: 1; min-width: 200px; }
+  .progress { height: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; margin: 6px 0 8px; }
+  #dlBar { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+  #dlError { color: #ffb4b4; white-space: pre-wrap; font-size: 13px; margin-top: 6px; }
+  #dlError code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
   @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -98,6 +110,7 @@
 <header>
   <h1>🎵 Audio Editor Tool</h1>
   <button class="primary" id="openBtn">Open audio…</button>
+  <button id="dlBtn" title="Download the audio of a YouTube video or other web video (uses yt-dlp)">Download…</button>
   <input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a" hidden>
   <span class="sep"></span>
   <button id="openProjBtn" title="Open a saved project (.aetproj)">Open project…</button>
@@ -190,6 +203,28 @@
   </div>
 </main>
 
+<div id="dlModal" class="modal" role="dialog" aria-labelledby="dlTitle">
+  <div class="mbox">
+    <h3 id="dlTitle">Download audio from a web address</h3>
+    <div class="row"><label class="ml">URL</label>
+      <input type="text" id="dlUrl" placeholder="https://www.youtube.com/watch?v=…" spellcheck="false"></div>
+    <div class="row"><label class="ml">Save to</label>
+      <input type="text" id="dlFolder" placeholder="Folder">
+      <button id="dlBrowse">Browse…</button></div>
+    <div class="row"><label class="ml">Format</label>
+      <select id="dlFmt"><option value="mp3">MP3</option><option value="wav">WAV</option></select>
+      <label class="check" style="margin-left:14px"><input type="checkbox" id="dlOpen" checked> Open in the editor after download</label></div>
+    <div class="progress"><div id="dlBar"></div></div>
+    <div id="dlStatus" class="hint"></div>
+    <div id="dlError"></div>
+    <div class="row" style="justify-content:flex-end; margin:14px 0 0">
+      <span class="hint" style="flex:1">Uses yt-dlp. Download only audio that you have the right to use.</span>
+      <button id="dlCancel" disabled>Cancel</button>
+      <button id="dlClose">Close</button>
+      <button class="primary" id="dlStart">Download</button>
+    </div>
+  </div>
+</div>
 <div id="overlay"><div class="box"><div class="spinner"></div><div id="overlayMsg">Working…</div></div></div>
 <div id="toast"></div>
 
@@ -222,8 +257,11 @@ function toast(msg, ok) { const t = $("#toast"); t.textContent = msg; t.style.di
 const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
                 set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 function busy(msg) { $("#overlayMsg").textContent = msg; $("#overlay").classList.toggle("show", !!msg); }
+// Every request carries X-AET: the server refuses requests from other websites.
 async function api(path, body, raw) {
-  const r = await fetch(path, raw ? body : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+  const opts = raw ? { ...body, headers: { ...(body.headers || {}), "X-AET": "1" } }
+                   : { method: "POST", headers: { "Content-Type": "application/json", "X-AET": "1" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 }
 function newJoin() { const p = PRESETS.smooth; return { preset: "smooth", blend: p.blend, beats: p.beats, fx: [...p.fx], fx_level: 1 }; }
@@ -369,6 +407,7 @@ window.addEventListener("mouseup", e => {
   drag = null; render();
 });
 window.addEventListener("keydown", e => {
+  if ($("#dlModal").classList.contains("show")) return;   // the Download window has its own keys
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); return saveProject(e.shiftKey); }
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "AUDIO") return;
   if ((e.key === "Delete" || e.key === "Backspace") && S.sel >= 0) { removeClip(S.sel); e.preventDefault(); }
@@ -680,6 +719,69 @@ $("#saveBtn").onclick = async () => {
 })();
 window.addEventListener("resize", () => redraw());
 render(); requestAnimationFrame(tick);
+// ---------- download (yt-dlp) ----------
+const DL = { job: null, timer: null };
+function dlShow(show) {
+  $("#dlModal").classList.toggle("show", show);
+  if (show) {
+    if (!$("#dlFolder").value) $("#dlFolder").value = store.get("dlFolder") || $("#folder").value;
+    $("#dlFmt").value = store.get("dlFormat") || "mp3";
+    setTimeout(() => $("#dlUrl").focus(), 0);
+  }
+}
+function dlBusy(running) {
+  $("#dlStart").disabled = running; $("#dlCancel").disabled = !running;
+  ["#dlUrl", "#dlFolder", "#dlFmt", "#dlBrowse"].forEach(id => $(id).disabled = running);
+}
+function dlError(msg) {
+  // show install commands as code, so they are easy to copy
+  $("#dlError").innerHTML = msg.split("\n").map(l => {
+    const esc = l.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const m = esc.match(/^([A-Za-z ]+: )((winget|brew|pip|yt-dlp) .*)$/);
+    return m ? `${m[1]}<code>${m[2]}</code>` : esc;
+  }).join("<br>");
+}
+async function dlPoll() {
+  const j = DL.job; if (!j) return;
+  let st;
+  try { st = await (await fetch(`/api/download/${j}`)).json(); } catch (e) { return; }
+  $("#dlBar").style.width = st.percent + "%";
+  $("#dlStatus").textContent = `${st.stage}${st.state === "running" ? ` · ${st.percent.toFixed(0)}%` : ""}`;
+  if (st.state === "running") return;
+  clearInterval(DL.timer); DL.job = null; dlBusy(false);
+  if (st.state === "error") { dlError(st.error); return; }
+  if (st.state === "cancelled") { $("#dlBar").style.width = "0"; return; }
+  $("#dlStatus").textContent = "Saved: " + st.path;
+  if ($("#dlOpen").checked) {
+    busy("Analyzing the downloaded song (beats, bars, sections)…");
+    try {
+      const song = await api(`/api/download/${j}/open`, {});
+      const blob = await (await fetch(`/api/song/${song.id}/audio`)).blob();
+      useSong(song, URL.createObjectURL(blob)); dlShow(false);
+      toast("Downloaded and opened: " + st.path, true);
+    } catch (e) { dlError("Downloaded, but could not open it: " + e.message); }
+    busy(null);
+  } else toast("Downloaded: " + st.path, true);
+}
+$("#dlBtn").onclick = () => dlShow(true);
+$("#dlClose").onclick = () => dlShow(false);
+$("#dlModal").addEventListener("mousedown", e => { if (e.target.id === "dlModal" && !DL.job) dlShow(false); });
+$("#dlUrl").addEventListener("keydown", e => { if (e.key === "Enter") $("#dlStart").click(); });
+$("#dlBrowse").onclick = async () => {
+  try { const r = await api("/api/browse", { folder: $("#dlFolder").value }); if (r.folder) $("#dlFolder").value = r.folder; }
+  catch (e) { dlError(e.message); }
+};
+$("#dlStart").onclick = async () => {
+  $("#dlError").textContent = ""; $("#dlBar").style.width = "0"; $("#dlStatus").textContent = "Starting…";
+  store.set("dlFolder", $("#dlFolder").value); store.set("dlFormat", $("#dlFmt").value);
+  try {
+    const r = await api("/api/download", { url: $("#dlUrl").value, folder: $("#dlFolder").value, format: $("#dlFmt").value });
+    DL.job = r.id; dlBusy(true); DL.timer = setInterval(dlPoll, 400);
+  } catch (e) { $("#dlStatus").textContent = ""; dlError(e.message); }
+};
+$("#dlCancel").onclick = () => { if (DL.job) api(`/api/download/${DL.job}/cancel`, {}).catch(() => {}); };
+window.addEventListener("keydown", e => { if (e.key === "Escape" && $("#dlModal").classList.contains("show") && !DL.job) dlShow(false); });
+
 // Tell the app this page is open; in browser mode the app stops after the page closes.
 const ping = () => fetch("/api/ping", { method: "POST" }).catch(() => {});
 ping(); setInterval(ping, 5000);
