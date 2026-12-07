@@ -453,3 +453,41 @@ def test_cli_fade_levels(demo, tmp_path):
                      "--fade-out-level", "40", "-o", str(out)]) == 0
     audio, sr = audio_io.load(out)
     assert np.abs(audio[:, -int(0.5 * sr):-int(0.1 * sr)]).max() > 0.05    # ends audible
+
+
+@pytest.mark.parametrize("name", ["riser", "swell", "echo", "reverb", "sweep", "filter",
+                                  "tapestop", "stutter", "gap"])
+def test_every_effect_renders(demo, name):
+    from audio_editor_tool.fx import PARAMS
+    _, audio, sr, a = demo
+    times = [(23.6, 39.3), (55.1, 70.8)]
+    # non-default settings: the largest allowed value of each one
+    params = {name: {k: hi for k, (_, lo, hi) in PARAMS[name].items()}}
+    out, cuts = render_parts(audio, sr, times, [Transition(blend="cut", fx=[name], params=params)],
+                             natural_end=True, fade_out_s=0, beat_s=a.bar_len / 4)
+    assert abs(out.shape[1] / sr - 31.4) < 0.02            # effects never change the length
+    assert np.isfinite(out).all() and np.abs(out).max() <= 1.0
+    base, _ = render_parts(audio, sr, times, [Transition(blend="cut")], natural_end=True,
+                           fade_out_s=0, beat_s=a.bar_len / 4)
+    c = int(cuts[0] * sr)
+    near = slice(max(0, c - 4 * sr), c + 4 * sr)            # the effect changes the join area
+    assert np.abs(out[:, near] - base[:, near]).max() > 0.01
+    assert np.allclose(out[:, :sr], base[:, :sr], atol=1e-6) or name in ("riser", "swell")
+
+
+def test_gap_is_silent_and_tapestop_slows():
+    from audio_editor_tool import fx
+    sr = 22050
+    x = (0.3 * np.sin(2 * np.pi * 440 * np.arange(sr) / sr)).astype(np.float32)[None].repeat(2, 0)
+    g = fx.gap(x.copy(), sr)
+    assert np.abs(g[:, int(0.02 * sr):]).max() == 0
+    t = fx.tapestop(x.copy(), sr)
+    # the pitch falls: fewer zero crossings in the second half than in the first
+    zc = lambda y: np.count_nonzero(np.diff(np.sign(y)))
+    assert zc(t[0, sr // 2:]) < 0.6 * zc(t[0, :sr // 2])
+
+
+def test_effect_settings_are_clamped():
+    from audio_editor_tool.fx import settings
+    s = settings("echo", {"repeats": 99, "delay": "abc", "decay": float("nan"), "vol": -5})
+    assert s == {"repeats": 12, "delay": 1, "decay": 55, "vol": 0}

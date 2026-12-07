@@ -112,6 +112,7 @@ class Transition:
     hold: float = 0.5                   # overlay: share of overlap at full volume
     fx: list[str] = field(default_factory=list)   # riser, swell, echo, sweep
     fx_level: float = 1.0               # effect volume multiplier
+    params: dict = field(default_factory=dict)    # effect settings, see fx.PARAMS
 
 
 def render(audio: np.ndarray, sr: int, times: list[tuple[float, float]], natural_end: bool,

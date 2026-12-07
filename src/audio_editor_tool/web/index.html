@@ -103,6 +103,16 @@
   #dlBar { height: 100%; width: 0; background: var(--accent); transition: width .25s; }
   #dlError { color: #ffb4b4; white-space: pre-wrap; font-size: 13px; margin-top: 6px; }
   #dlError code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+  #viewScroll { width: 100%; margin: 4px 0 0; display: none; accent-color: #5b6c95; }
+  .transport .grow { flex: 1; }
+  kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+        padding: 0 4px; color: var(--muted); margin-left: 4px; }
+  .adjust { flex-basis: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+            display: grid; gap: 6px; }
+  .adjust .fxrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .adjust .fxrow b { min-width: 92px; font-weight: 600; }
+  .adjust input[type=number] { width: 70px; }
+  .chip.adj { border-style: dashed; }
   @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -117,6 +127,9 @@
   <input type="file" id="projFile" accept=".aetproj" hidden>
   <button id="saveProjBtn" title="Save the project (Ctrl+S)" disabled>Save project</button>
   <button id="saveAsBtn" title="Save the project to a new file" disabled>Save as…</button>
+  <span class="sep"></span>
+  <button id="undoBtn" class="icon" title="Undo (Ctrl+Z)" disabled>↶</button>
+  <button id="redoBtn" class="icon" title="Redo (Ctrl+Y)" disabled>↷</button>
   <div class="info" id="info">No song loaded</div>
   <label class="hint">Snap</label>
   <div class="seg" id="snapSeg">
@@ -127,15 +140,23 @@
 <main>
   <section class="panel">
     <h2>Source <span class="grow"></span><span class="hint" style="text-transform:none;letter-spacing:0">
-      Drag on the waveform to add a clip · drag a clip to move · drag its edges to resize · click to set the playhead · Del removes the selected clip</span></h2>
+      Drag to add a clip · drag a clip to move it · drag its edges to resize · click to set the playhead · mouse wheel zooms, Shift+wheel scrolls</span></h2>
     <div id="dropZone" class="drop">Drop an audio file or a project file here, or click <b>Open audio…</b></div>
     <div class="wave-wrap" id="srcWrap" style="display:none">
       <canvas id="srcCanvas"></canvas>
+      <input type="range" id="viewScroll" min="0" max="1000" value="0" title="Scroll the zoomed waveform">
     </div>
     <div class="transport" id="srcTransport" style="display:none">
       <button id="playSrc" class="icon" title="Play / pause (Space)">▶</button>
       <span class="time" id="srcTime">0:00.0</span>
-      <span class="hint">Sections: same letter = similar music (e.g. choruses).</span>
+      <button id="setStartBtn" title="Set the start of the selected clip at the playhead (I). With no clip selected: add a clip there.">⇤ Start here <kbd>I</kbd></button>
+      <button id="setEndBtn" title="Set the end of the selected clip at the playhead (O)">End here ⇥ <kbd>O</kbd></button>
+      <span class="grow"></span>
+      <span class="hint">Zoom</span>
+      <button id="zoomOut" class="icon" title="Zoom out (−)">−</button>
+      <span class="time" id="zoomLabel" style="min-width:44px;text-align:center">1×</span>
+      <button id="zoomIn" class="icon" title="Zoom in (+)">+</button>
+      <button id="zoomFit" title="Show the whole song (0)">Fit</button>
     </div>
     <audio id="srcAudio" hidden></audio>
   </section>
@@ -151,13 +172,6 @@
 
     <section class="panel">
       <h2>Output</h2>
-      <div class="row">
-        <label>Auto-pick to</label>
-        <input type="number" id="target" value="30" min="5" step="1"> <span class="hint">s</span>
-        <button id="autoBtn" title="Let the tool choose clips. Existing clips are kept as must-include parts.">Auto-pick clips</button>
-      </div>
-      <div class="hint" style="margin:-4px 0 6px">Existing clips are treated as parts that must stay in.</div>
-      <div class="divider"></div>
       <div class="row">
         <label class="check" title="Fade in the start of the output"><input type="checkbox" id="fadeInOn"> Fade in</label>
         <input type="number" id="fadeIn" value="2" min="0.1" step="0.5"><span class="hint">s from</span>
@@ -238,21 +252,47 @@
 const $ = s => document.querySelector(s);
 const COLORS = ["#5b8cff", "#3fbf7f", "#f0b429", "#e86fb6", "#4fc3d9", "#b28dff", "#ff8a5b", "#9ccc65"];
 const SECTION_COLORS = ["#2b3550", "#2d4a3e", "#4a3f22", "#4a2a3f", "#24464d", "#3a3354", "#4d3326", "#3b4a2a"];
-const FX = [["riser", "Riser", "Noise sweep rising into the next part"],
-            ["swell", "Swell", "Reverse reverb of the next part's first hit"],
-            ["echo", "Echo", "Tempo-synced echoes of the previous part's last beat"],
-            ["sweep", "Sweep", "Drain the bass from the previous part in its last bar"]];
+// Effects and their settings (same names and ranges as fx.py). len: beats.
+const FX = [
+  { k: "riser", n: "Riser", tip: "A noise sound that rises into the next clip",
+    p: [["beats", "Length", "beats", 1, 32, 1, 8], ["vol", "Volume", "%", 0, 200, 5, 100]] },
+  { k: "swell", n: "Swell", tip: "A reverse reverb of the next clip's first beat, into the cut",
+    p: [["beats", "Length", "beats", 1, 32, 1, 8], ["vol", "Volume", "%", 0, 200, 5, 100]] },
+  { k: "echo", n: "Echo", tip: "Echoes of the previous clip's last beat, over the next clip",
+    p: [["repeats", "Repeats", "", 1, 12, 1, 6], ["delay", "Delay", "beats", 0.25, 2, 0.25, 1],
+        ["decay", "Each echo", "% of the one before", 10, 90, 5, 55], ["vol", "Volume", "%", 0, 200, 5, 100]] },
+  { k: "reverb", n: "Reverb tail", tip: "The previous clip's last beat rings on in a reverb",
+    p: [["seconds", "Tail", "s", 1, 8, 0.5, 3], ["vol", "Volume", "%", 0, 200, 5, 100]] },
+  { k: "sweep", n: "Sweep", tip: "The bass drains out of the previous clip before the cut",
+    p: [["beats", "Length", "beats", 1, 16, 1, 4], ["freq", "Ends at", "Hz", 200, 4000, 100, 1200]] },
+  { k: "filter", n: "Filter fade", tip: "The previous clip becomes muffled (low-pass filter) before the cut",
+    p: [["beats", "Length", "beats", 1, 16, 1, 4], ["freq", "Ends at", "Hz", 80, 2000, 20, 300]] },
+  { k: "tapestop", n: "Tape stop", tip: "The previous clip slows down to a stop, like a tape machine",
+    p: [["beats", "Length", "beats", 0.5, 8, 0.5, 2]] },
+  { k: "stutter", n: "Stutter", tip: "Ever shorter repeats of the previous clip's last bar build into the cut",
+    p: [["beats", "Length", "beats", 1, 8, 1, 4], ["slice", "First repeat", "beats", 0.125, 1, 0.125, 0.5]] },
+  { k: "gap", n: "Gap", tip: "A short silence before the next clip starts",
+    p: [["beats", "Length", "beats", 0.25, 4, 0.25, 1]] },
+];
+const FXMAP = Object.fromEntries(FX.map(f => [f.k, f]));
 const PRESETS = {
-  none:    {label: "None (plain cut)", blend: "cut", beats: 0.5, fx: []},
-  smooth:  {label: "Smooth (echo + swell)", blend: "crossfade", beats: 0.5, fx: ["echo", "swell"]},
-  clean:   {label: "Short crossfade", blend: "crossfade", beats: 0.5, fx: []},
-  riser:   {label: "Build-up (sweep + riser)", blend: "crossfade", beats: 0.5, fx: ["sweep", "riser"]},
-  dj:      {label: "DJ blend (bass swap)", blend: "eq", beats: 8, fx: []},
-  overlay: {label: "Overlay (start on top)", blend: "overlay", beats: 4, fx: []},
+  none:     { label: "None (plain cut)", blend: "cut", beats: 0.5, fx: [] },
+  smooth:   { label: "Smooth (echo + swell)", blend: "crossfade", beats: 0.5, fx: ["echo", "swell"] },
+  clean:    { label: "Short crossfade", blend: "crossfade", beats: 0.5, fx: [] },
+  riser:    { label: "Build-up (sweep + riser)", blend: "crossfade", beats: 0.5, fx: ["sweep", "riser"] },
+  stutter:  { label: "Stutter build-up (stutter + riser)", blend: "cut", beats: 0.5, fx: ["stutter", "riser"] },
+  tapestop: { label: "Tape stop", blend: "cut", beats: 0.5, fx: ["tapestop"] },
+  filter:   { label: "Filter fade (muffle out)", blend: "crossfade", beats: 0.5, fx: ["filter"] },
+  reverb:   { label: "Reverb wash", blend: "cut", beats: 0.5, fx: ["reverb"] },
+  gap:      { label: "Break (silence before the drop)", blend: "cut", beats: 0.5, fx: ["gap"] },
+  dj:       { label: "DJ blend (bass swap)", blend: "eq", beats: 8, fx: [] },
+  overlay:  { label: "Overlay (start on top)", blend: "overlay", beats: 4, fx: [] },
 };
 // clip = [start, end, volume dB]
 const S = { song: null, clips: [], joins: [], sel: -1, snap: "bar", master: 0, result: null, loop: null,
-            active: "src", projectPath: "" };   // active: which player Space controls
+            active: "src", projectPath: "",     // active: which player Space controls
+            view: [0, 1] };                     // visible part of the song waveform (seconds)
+const MIN_VIEW_S = 2;                           // zoom limit: at least 2 s across the waveform
 const gainOf = c => +(c[2] || 0);
 const fmtDb = v => (v > 0 ? "+" : "") + (+v).toFixed(1);
 
@@ -271,7 +311,11 @@ async function api(path, body, raw) {
   const r = await fetch(path, opts);
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 }
-function newJoin() { const p = PRESETS.none; return { preset: "none", blend: p.blend, beats: p.beats, fx: [...p.fx], fx_level: 1 }; }
+function newJoin() {
+  const p = PRESETS.none;
+  return { preset: "none", blend: p.blend, beats: p.beats, fx: [...p.fx], fx_level: 1, position: "before", hold: 50, params: {} };
+}
+const fxVal = (j, k, key) => { const d = FXMAP[k].p.find(x => x[0] === key); const v = ((j.params || {})[k] || {})[key]; return v === undefined ? d[6] : v; };
 function syncJoins() { while (S.joins.length < S.clips.length - 1) S.joins.push(newJoin()); S.joins.length = Math.max(0, S.clips.length - 1); }
 
 // ---------- snapping ----------
@@ -288,17 +332,19 @@ function snapT(t) {
 // ---------- waveform drawing ----------
 // Each view draws its waveform once into a hidden canvas ("base") when something
 // changes. Every animation frame only copies the base and draws the playhead.
-function drawPeaks(g, peaks, x0, w, y0, h, color) {
-  g.fillStyle = color; const n = peaks.length, mid = y0 + h / 2;
+// f0..f1: the part of the peaks (0-1) to show across the width w.
+function drawPeaks(g, peaks, x0, w, y0, h, color, f0 = 0, f1 = 1) {
+  g.fillStyle = color; const n = peaks.length, mid = y0 + h / 2, span = f1 - f0;
   for (let px = 0; px < w; px++) {
-    const a = Math.floor(px / w * n), b = Math.max(a + 1, Math.floor((px + 1) / w * n));
+    const a = Math.min(n - 1, Math.floor((f0 + px / w * span) * n)), b = Math.max(a + 1, Math.floor((f0 + (px + 1) / w * span) * n));
     let mn = 1, mx = -1; for (let i = a; i < b && i < n; i++) { mn = Math.min(mn, peaks[i][0]); mx = Math.max(mx, peaks[i][1]); }
     g.fillRect(x0 + px, mid - mx * h / 2, 1, Math.max(1, (mx - mn) * h / 2));
   }
 }
 const SEC_H = 22, RULER_H = 16;
 function drawSourceBase(g, W, H) {
-  const D = S.song.duration, X = t => t / D * W, waveTop = SEC_H + 4, waveH = H - waveTop - RULER_H;
+  const D = S.song.duration, [v0, v1] = S.view, span = v1 - v0, X = t => (t - v0) / span * W;
+  const waveTop = SEC_H + 4, waveH = H - waveTop - RULER_H, f0 = v0 / D, f1 = v1 / D;
   const labels = [...new Set(S.song.sections.map(s => s.label))];
   for (const s of S.song.sections) {                                   // sections
     const x = X(s.start), w = X(s.end) - x, ci = labels.indexOf(s.label) % SECTION_COLORS.length;
@@ -307,25 +353,34 @@ function drawSourceBase(g, W, H) {
     g.fillStyle = "rgba(255,255,255,.35)"; if (w > 40) g.fillRect(x + 22, 9, Math.max(0, w - 30) * s.energy, 3);
   }
   g.fillStyle = "rgba(255,255,255,.05)";                               // bar grid
-  for (const b of S.song.bars) g.fillRect(X(b), waveTop, 1, waveH);
+  for (const b of S.song.bars) if (b >= v0 && b <= v1) g.fillRect(X(b), waveTop, 1, waveH);
+  if (span < 20) {                                                     // zoomed in: show beats too
+    g.fillStyle = "rgba(255,255,255,.025)";
+    for (const b of S.song.beats) if (b >= v0 && b <= v1) g.fillRect(X(b), waveTop, 1, waveH);
+  }
   S.clips.forEach((cl, i) => {                                         // clip tint
     g.fillStyle = COLORS[i % COLORS.length] + (i === S.sel ? "38" : "1f");
     g.fillRect(X(cl[0]), waveTop, X(cl[1]) - X(cl[0]), waveH);
   });
-  drawPeaks(g, S.song.peaks, 0, W, waveTop, waveH, "#6f7f9e");
+  drawPeaks(g, S.song.peaks, 0, W, waveTop, waveH, "#6f7f9e", f0, f1);
   S.clips.forEach((cl, i) => {                                         // clip waveform, edges, label
+    if (cl[1] < v0 || cl[0] > v1) return;
     const x = X(cl[0]), w = X(cl[1]) - x, col = COLORS[i % COLORS.length];
     g.save(); g.beginPath(); g.rect(x, waveTop, w, waveH); g.clip();
-    drawPeaks(g, S.song.peaks, 0, W, waveTop, waveH, col); g.restore();
+    drawPeaks(g, S.song.peaks, 0, W, waveTop, waveH, col, f0, f1); g.restore();
     g.fillStyle = col; g.fillRect(x, waveTop, 2, waveH); g.fillRect(x + w - 2, waveTop, 2, waveH); g.fillRect(x, waveTop, w, 3);
     g.font = "700 12px system-ui";
     const label = String(i + 1) + (gainOf(cl) ? `  ${fmtDb(gainOf(cl))} dB` : "");
-    g.fillRect(x + 2, waveTop + 3, g.measureText(label).width + 12, 18);
-    g.fillStyle = "#0f1115"; g.fillText(label, x + 8, waveTop + 16);
+    const lx = Math.max(x, 0);                                         // keep the label visible
+    g.fillRect(lx + 2, waveTop + 3, g.measureText(label).width + 12, 18);
+    g.fillStyle = "#0f1115"; g.fillText(label, lx + 8, waveTop + 16);
   });
   g.fillStyle = "#6b7387"; g.font = "11px system-ui";                  // ruler
-  const step = D > 240 ? 30 : D > 90 ? 15 : 5;
-  for (let t = 0; t < D; t += step) { const x = X(t); g.fillRect(x, H - RULER_H, 1, 4); g.fillText(fmt(t).replace(/\.\d$/, ""), x + 3, H - 3); }
+  const step = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60].find(st => st / span * W >= 70) || 60;
+  for (let t = Math.ceil(v0 / step) * step; t <= v1; t += step) {
+    const x = X(t); g.fillRect(x, H - RULER_H, 1, 4);
+    g.fillText(step < 1 ? fmt(t) : fmt(t).replace(/\.\d$/, ""), x + 3, H - 3);
+  }
 }
 function drawResultBase(g, W, H) {
   const r = S.result, D = r.duration, X = t => t / D * W, bounds = [0, ...r.cuts, D];
@@ -340,9 +395,11 @@ function drawResultBase(g, W, H) {
 }
 const views = {
   src: { canvas: $("#srcCanvas"), audio: $("#srcAudio"), base: document.createElement("canvas"), dirty: true, lastX: -1,
-         dur: () => S.song && S.song.duration, draw: drawSourceBase, top: SEC_H, bottom: RULER_H },
+         dur: () => S.song && S.song.duration, draw: drawSourceBase, top: SEC_H, bottom: RULER_H,
+         frac: t => (t - S.view[0]) / (S.view[1] - S.view[0]) },
   res: { canvas: $("#resCanvas"), audio: $("#resAudio"), base: document.createElement("canvas"), dirty: true, lastX: -1,
-         dur: () => S.result && S.result.duration, draw: drawResultBase, top: 0, bottom: 0 },
+         dur: () => S.result && S.result.duration, draw: drawResultBase, top: 0, bottom: 0,
+         frac: t => t / S.result.duration },
 };
 function redraw(name) { if (name) views[name].dirty = true; else { views.src.dirty = true; views.res.dirty = true; } }
 function paint(v) {
@@ -351,21 +408,60 @@ function paint(v) {
   if (v.canvas.width !== W || v.canvas.height !== H) {
     v.canvas.width = v.base.width = W; v.canvas.height = v.base.height = H; v.dirty = true;
   }
-  const x = (v.audio.currentTime || 0) / dur * r.width;
+  const x = v.frac(v.audio.currentTime || 0) * r.width;
   if (!v.dirty && Math.abs(x - v.lastX) < 0.3) return;              // nothing changed
   if (v.dirty) {
     const b = v.base.getContext("2d"); b.setTransform(dpr, 0, 0, dpr, 0, 0); b.clearRect(0, 0, r.width, r.height);
     v.draw(b, r.width, r.height); v.dirty = false;
   }
   const g = v.canvas.getContext("2d"); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(v.base, 0, 0);
-  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = "#fff"; g.fillRect(x, v.top, 1.5, r.height - v.top - v.bottom);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (x >= 0 && x <= r.width) { g.fillStyle = "#fff"; g.fillRect(x, v.top, 1.5, r.height - v.top - v.bottom); }
   v.lastX = x;
 }
 
 // ---------- source canvas interaction ----------
 let drag = null;
-function tAt(e) { const r = $("#srcCanvas").getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * S.song.duration; }
-function pxPerSec() { return $("#srcCanvas").getBoundingClientRect().width / S.song.duration; }
+function tAt(e) {
+  const r = $("#srcCanvas").getBoundingClientRect(), [v0, v1] = S.view;
+  return v0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (v1 - v0);
+}
+function pxPerSec() { return $("#srcCanvas").getBoundingClientRect().width / (S.view[1] - S.view[0]); }
+
+// ---------- zoom ----------
+// span: seconds shown; at least MIN_VIEW_S (zoom limit), at most the whole song.
+function setView(start, span) {
+  const D = S.song.duration; span = Math.max(Math.min(MIN_VIEW_S, D), Math.min(D, span));
+  start = Math.max(0, Math.min(D - span, start));
+  S.view = [start, start + span];
+  const zoomed = span < D - 1e-6, sc = $("#viewScroll");
+  sc.style.display = zoomed ? "block" : "none";
+  sc.value = zoomed ? Math.round(start / (D - span) * 1000) : 0;
+  const z = D / span; $("#zoomLabel").textContent = (z < 10 ? z.toFixed(1) : Math.round(z)) + "×";
+  $("#zoomIn").disabled = span <= Math.min(MIN_VIEW_S, D) + 1e-6; $("#zoomOut").disabled = !zoomed; $("#zoomFit").disabled = !zoomed;
+  redraw("src");
+}
+// Zoom by `factor` (>1 = in), keeping time `at` at the same place on screen.
+function zoom(factor, at) {
+  if (!S.song) return;
+  const [v0, v1] = S.view, span = v1 - v0;
+  if (at === undefined) { const t = $("#srcAudio").currentTime; at = t >= v0 && t <= v1 ? t : (v0 + v1) / 2; }
+  const ns = span / factor, rel = (at - v0) / span;
+  setView(at - rel * ns, ns);
+}
+$("#srcCanvas").addEventListener("wheel", e => {
+  if (!S.song) return; e.preventDefault();
+  const [v0, v1] = S.view, span = v1 - v0;
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {          // scroll sideways
+    const d = (e.shiftKey ? e.deltaY : e.deltaX) || e.deltaY;
+    return setView(v0 + d / pxPerSec(), span);
+  }
+  zoom(Math.pow(1.0015, -e.deltaY), tAt(e));
+}, { passive: false });
+$("#viewScroll").oninput = e => { const D = S.song.duration, span = S.view[1] - S.view[0]; setView(e.target.value / 1000 * (D - span), span); };
+$("#zoomIn").onclick = () => zoom(2);
+$("#zoomOut").onclick = () => zoom(0.5);
+$("#zoomFit").onclick = () => setView(0, S.song.duration);
 function setActive(name) {
   S.active = name; $("#srcWrap").classList.toggle("active", name === "src"); $("#resWrap").classList.toggle("active", name === "res");
 }
@@ -415,8 +511,20 @@ window.addEventListener("mouseup", e => {
 });
 window.addEventListener("keydown", e => {
   if ($("#dlModal").classList.contains("show")) return;   // the Download window has its own keys
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); return saveProject(e.shiftKey); }
+  const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && key === "s") { e.preventDefault(); return saveProject(e.shiftKey); }
+  if (mod && (key === "z" || key === "y")) {                 // the editor's undo, also inside a field
+    e.preventDefault(); if (document.activeElement) document.activeElement.blur();
+    return (key === "y" || e.shiftKey) ? redo() : undo();
+  }
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "AUDIO") return;
+  if (!mod && !e.altKey && S.song) {
+    if (key === "i") return setEdge("start");
+    if (key === "o") return setEdge("end");
+    if (key === "+" || key === "=") return zoom(2);
+    if (key === "-") return zoom(0.5);
+    if (key === "0") return setView(0, S.song.duration);
+  }
   if ((e.key === "Delete" || e.key === "Backspace") && S.sel >= 0) { removeClip(S.sel); e.preventDefault(); }
   if (e.code === "Space") {                   // play/pause the player clicked last (never scroll)
     e.preventDefault(); if (!S.song) return;
@@ -444,7 +552,7 @@ function estimate() {
 function renderList() {
   const L = $("#clipList"); syncJoins();
   if (!S.clips.length) {
-    L.innerHTML = '<div class="empty">No clips yet. Drag on the waveform, click <b>+ Add clip</b>, or use <b>Auto-pick</b>.</div>';
+    L.innerHTML = '<div class="empty">No clips yet. Drag on the waveform, or click <b>+ Add clip</b>.</div>';
     return;
   }
   L.innerHTML = "";
@@ -485,6 +593,26 @@ function renderList() {
   add.innerHTML = '<button title="Add a clip at the end">+ Add clip</button>';
   add.firstChild.onclick = () => addClip(S.clips.length); L.appendChild(add);
 }
+// I / O: set the selected clip's start or end at the playhead.
+function setEdge(which) {
+  if (!S.song) return;
+  const t = snapT($("#srcAudio").currentTime), c = S.clips[S.sel];
+  if (!c) {
+    if (which === "start") { const pos = S.clips.length; $("#srcAudio").currentTime = t; return addClip(pos); }
+    return toast("Select a clip first (click it), then set its end.");
+  }
+  if (which === "start") {
+    if (t >= c[1] - 0.2) { const len = c[1] - c[0]; c[0] = t; c[1] = Math.min(S.song.duration, t + len); }
+    else c[0] = t;
+  } else {
+    if (t <= c[0] + 0.2) return toast("The end must be after the start of the clip.");
+    c[1] = t;
+  }
+  render();
+}
+$("#setStartBtn").onclick = () => setEdge("start");
+$("#setEndBtn").onclick = () => setEdge("end");
+
 // New clip: starts at the playhead (or after the previous clip), 4 bars long.
 function addClip(pos) {
   if (!S.song) return toast("Open a song first.");
@@ -507,24 +635,67 @@ function joinEl(j, i) {
       <option value="cut">Cut (no blend)</option><option value="crossfade">Crossfade</option>
       <option value="eq">DJ bass swap</option><option value="overlay">Overlay</option></select></label>
     <label title="Blend length in beats (4 = one bar)">Length <input type="number" data-k="beats" min="0.25" step="0.25" value="${j.beats}" ${j.blend === "cut" ? "disabled" : ""}> beats</label>
-    <span>${FX.map(([k, n, tip]) => `<button class="chip ${j.fx.includes(k) ? "on" : ""}" data-fx="${k}" title="${tip}">${n}</button>`).join(" ")}</span>
-    <label title="Effect volume (100% = normal)">FX vol <input type="range" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_level" style="width:80px">
-      <input type="number" class="pct" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_pct"> %</label>`;
+    <span>${FX.map(f => `<button class="chip ${j.fx.includes(f.k) ? "on" : ""}" data-fx="${f.k}" title="${f.tip}">${f.n}</button>`).join(" ")}</span>
+    <label title="Volume of all effects (100% = normal)">FX vol <input type="range" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_level" style="width:80px">
+      <input type="number" class="pct" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_pct"> %</label>
+    <button class="chip adj ${j.open ? "on" : ""}" data-k="adjust" title="Adjust the blend and the effects">⚙ Adjust</button>`;
+  if (j.open) d.appendChild(adjustEl(j));
   d.querySelector('[data-k=blend]').value = j.blend;
   d.querySelector('[data-k=preset]').onchange = ev => {
     const p = PRESETS[ev.target.value]; j.preset = ev.target.value;
-    if (p) { j.blend = p.blend; j.beats = p.beats; j.fx = [...p.fx]; } render();
+    if (p) Object.assign(j, { blend: p.blend, beats: p.beats, fx: [...p.fx], params: {}, position: "before", hold: 50 });
+    render();
   };
   d.querySelector('[data-k=blend]').onchange = ev => { j.blend = ev.target.value; j.preset = "custom"; render(); };
   d.querySelector('[data-k=beats]').onchange = ev => { j.beats = Math.max(0.25, +ev.target.value || 0.5); j.preset = "custom"; render(); };
+  d.querySelector('[data-k=adjust]').onclick = () => { j.open = !j.open; renderList(); };
   const fxR = d.querySelector('[data-k=fx_level]'), fxN = d.querySelector('[data-k=fx_pct]');
   const setFx = v => { v = Math.max(0, Math.min(200, isNaN(v) ? 100 : v)); j.fx_level = v / 100; fxR.value = v; fxN.value = v; };
   fxR.oninput = ev => setFx(+ev.target.value);
-  fxN.onchange = ev => setFx(parseFloat(ev.target.value));
+  fxR.onchange = () => commit();
+  fxN.onchange = ev => { setFx(parseFloat(ev.target.value)); commit(); };
   d.querySelectorAll("[data-fx]").forEach(b => b.onclick = () => {
-    const k = b.dataset.fx; j.fx = j.fx.includes(k) ? j.fx.filter(x => x !== k) : [...j.fx, k]; j.preset = "custom"; render();
+    const k = b.dataset.fx; j.fx = j.fx.includes(k) ? j.fx.filter(x => x !== k) : [...j.fx, k]; j.preset = "custom";
+    render();
   });
   return d;
+}
+// The Adjust panel: blend position / hold and the settings of each selected effect.
+function adjustEl(j) {
+  const box = document.createElement("div"); box.className = "adjust";
+  const num = (key, val, min, max, step) => `<input type="number" data-p="${key}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  let html = "";
+  if (j.blend === "crossfade" || j.blend === "eq") {
+    html += `<div class="fxrow"><b>Blend</b><label>Position <select data-blendpos>
+      <option value="before">Before the cut (next clip starts at full volume)</option>
+      <option value="center">Centred on the cut</option>
+      <option value="after">After the cut (previous clip rings on)</option></select></label></div>`;
+  } else if (j.blend === "overlay") {
+    html += `<div class="fxrow"><b>Blend</b><label title="How long the previous clip stays at full volume during the overlap">Hold <input type="number" data-hold min="0" max="100" step="5" value="${j.hold ?? 50}"> %</label></div>`;
+  }
+  for (const k of j.fx) {
+    const f = FXMAP[k]; if (!f) continue;
+    html += `<div class="fxrow" data-fxrow="${k}"><b>${f.n}</b>` + f.p.map(([key, label, unit, min, max, step]) =>
+      `<label>${label} ${num(key, fxVal(j, k, key), min, max, step)} ${unit}</label>`).join("") + `</div>`;
+  }
+  if (!j.fx.length && j.blend === "cut") html += `<div class="hint">Select an effect or a blend above to adjust it.</div>`;
+  if (j.fx.length) html += `<div class="fxrow"><button data-reset>Reset the effect settings</button></div>`;
+  box.innerHTML = html;
+  const pos = box.querySelector("[data-blendpos]");
+  if (pos) { pos.value = j.position || "before"; pos.onchange = () => { j.position = pos.value; j.preset = "custom"; render(); }; }
+  const hold = box.querySelector("[data-hold]");
+  if (hold) hold.onchange = () => { j.hold = Math.max(0, Math.min(100, +hold.value || 0)); j.preset = "custom"; render(); };
+  box.querySelectorAll("[data-fxrow]").forEach(row => {
+    const k = row.dataset.fxrow;
+    row.querySelectorAll("[data-p]").forEach(inp => inp.onchange = () => {
+      const [, , , min, max, , def] = FXMAP[k].p.find(x => x[0] === inp.dataset.p);
+      let v = parseFloat(inp.value); v = isNaN(v) ? def : Math.max(min, Math.min(max, v));
+      j.params = { ...(j.params || {}), [k]: { ...((j.params || {})[k] || {}), [inp.dataset.p]: v } };
+      j.preset = "custom"; render();
+    });
+  });
+  const reset = box.querySelector("[data-reset]"); if (reset) reset.onclick = () => { j.params = {}; render(); };
+  return box;
 }
 
 // ---------- playback ----------
@@ -545,9 +716,46 @@ function tick() {
     const txt = `${fmt(au.currentTime)} / ${fmt(S.song.duration)}`;
     if ($("#srcTime").textContent !== txt) $("#srcTime").textContent = txt;
   }
+  if (S.song && !au.paused && !drag) {                 // keep the playhead in view while playing
+    const [v0, v1] = S.view, span = v1 - v0, t = au.currentTime;
+    if (span < S.song.duration && (t > v1 - span * 0.02 || t < v0)) setView(t - span * 0.1, span);
+  }
   paint(views.src); paint(views.res);
   requestAnimationFrame(tick);
 }
+
+// ---------- undo / redo ----------
+// The editing state is saved after each finished change; at most HISTORY_MAX steps back.
+const HISTORY_MAX = 20;
+const H = { past: [], future: [], current: null, restoring: false };
+function editState() {
+  return {
+    clips: S.clips.map(c => [c[0], c[1], gainOf(c)]),
+    joins: S.joins.map(j => ({ preset: j.preset, blend: j.blend, beats: j.beats, fx: [...j.fx], fx_level: j.fx_level,
+                               position: j.position || "before", hold: j.hold ?? 50, params: j.params || {} })),
+    snap: S.snap, master: S.master,
+    fade_in: { on: $("#fadeInOn").checked, s: +$("#fadeIn").value, level: +$("#fadeInLevel").value },
+    fade_out: { on: $("#fadeOutOn").checked, s: +$("#fadeOut").value, level: +$("#fadeOutLevel").value },
+  };
+}
+function updateUndoButtons() { $("#undoBtn").disabled = !H.past.length; $("#redoBtn").disabled = !H.future.length; }
+function resetHistory() { H.past = []; H.future = []; H.current = S.song ? JSON.stringify(editState()) : null; updateUndoButtons(); }
+function commit() {
+  if (H.restoring || drag || !S.song) return;
+  const now = JSON.stringify(editState());
+  if (now === H.current) return;
+  if (H.current !== null) { H.past.push(H.current); if (H.past.length > HISTORY_MAX) H.past.shift(); }
+  H.current = now; H.future = []; updateUndoButtons();
+}
+function restore(json) {
+  H.restoring = true;
+  try { applyEdit(JSON.parse(json)); } finally { H.restoring = false; }
+  updateUndoButtons();
+}
+function undo() { if (!H.past.length) return; H.future.push(H.current); H.current = H.past.pop(); restore(H.current); }
+function redo() { if (!H.future.length) return; H.past.push(H.current); H.current = H.future.pop(); restore(H.current); }
+$("#undoBtn").onclick = undo;
+$("#redoBtn").onclick = redo;
 
 // ---------- top-level ----------
 function updateEstimate() {
@@ -558,13 +766,14 @@ function render() {
   $("#saveProjBtn").disabled = $("#saveAsBtn").disabled = !S.song;
   $("#renderBtn").disabled = !S.song || !S.clips.length;
   $("#renderHint").textContent = S.song && !S.clips.length ? "Add at least one clip" : "";
+  commit();
 }
 function segBind(id, key, after) {
   $(id).querySelectorAll("button").forEach(b => b.onclick = () => {
     $(id).querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); S[key] = b.dataset.v; after && after();
   });
 }
-segBind("#snapSeg", "snap");
+segBind("#snapSeg", "snap", () => commit());
 function syncFades() {
   const inOn = $("#fadeInOn").checked, outOn = $("#fadeOutOn").checked;
   $("#fadeIn").disabled = $("#fadeInLevel").disabled = !inOn;
@@ -575,13 +784,15 @@ function syncFades() {
   }
   $("#fadeInDb").style.visibility = inOn ? "" : "hidden"; $("#fadeOutDb").style.visibility = outOn ? "" : "hidden";
   $("#fadeOutHint").textContent = outOn ? "" : "Ends where the last clip ends";
+  commit();
 }
-["#fadeInOn", "#fadeOutOn", "#fadeInLevel", "#fadeOutLevel"].forEach(id => $(id).onchange = syncFades); syncFades();
+["#fadeInOn", "#fadeOutOn", "#fadeIn", "#fadeOut", "#fadeInLevel", "#fadeOutLevel"].forEach(id => $(id).onchange = syncFades); syncFades();
 $("#resLoop").onclick = () => { const a = $("#resAudio"); a.loop = !a.loop; $("#resLoop").classList.toggle("on", a.loop); };
 function setMaster(v) { v = Math.max(-60, Math.min(24, isNaN(v) ? 0 : v)); S.master = v;
   $("#masterDb").value = v; $("#masterRange").value = Math.max(-24, Math.min(12, v)); }
 $("#masterRange").oninput = e => setMaster(+e.target.value);
-$("#masterDb").onchange = e => setMaster(parseFloat(e.target.value));
+$("#masterRange").onchange = () => commit();
+$("#masterDb").onchange = e => { setMaster(parseFloat(e.target.value)); commit(); };
 
 // Set an audio element's blob URL and free the previous one.
 function setSrc(el, url) { if (el.src.startsWith("blob:")) URL.revokeObjectURL(el.src); if (url) el.src = url; else el.removeAttribute("src"); }
@@ -592,7 +803,8 @@ function useSong(song, audioUrl) {
   $("#info").textContent = `${song.name} · ${fmt(song.duration)} · ~${Math.round(60 / song.beat)} BPM · ${song.bars.length - 1} bars`;
   $("#dropZone").style.display = "none"; $("#srcWrap").style.display = ""; $("#srcTransport").style.display = "";
   $("#resultBox").style.display = "none"; $("#saveName").value = "";
-  setActive("src"); redraw(); render();
+  setView(0, song.duration);
+  setActive("src"); redraw(); render(); resetHistory();
 }
 async function openFile(f) {
   if (!f) return;
@@ -609,24 +821,28 @@ async function openFile(f) {
 // A project file holds the song, its analysis, the clips and all settings.
 function getState() {
   return {
-    clips: S.clips.map(c => [c[0], c[1], gainOf(c)]),
-    joins: S.joins.map(j => ({ preset: j.preset, blend: j.blend, beats: j.beats, fx: [...j.fx], fx_level: j.fx_level })),
-    snap: S.snap, master: S.master, target: +$("#target").value,
-    fade_in: { on: $("#fadeInOn").checked, s: +$("#fadeIn").value, level: +$("#fadeInLevel").value },
-    fade_out: { on: $("#fadeOutOn").checked, s: +$("#fadeOut").value, level: +$("#fadeOutLevel").value },
+    ...editState(),
     output: { folder: $("#folder").value, name: $("#saveName").value, format: $("#saveFmt").value },
   };
 }
-function applyState(st) {
+// Set clips, transitions, snap, volume and fades (used by projects and undo).
+function applyEdit(st) {
   S.clips = (st.clips || []).map(c => [+c[0], +c[1], +(c[2] || 0)]);
-  S.joins = (st.joins || []).map(j => ({ ...newJoin(), ...j, fx: [...(j.fx || [])] }));
+  const open = S.joins.map(j => j.open);                    // keep Adjust panels open
+  S.joins = (st.joins || []).map((j, i) => ({ ...newJoin(), ...j, fx: [...(j.fx || [])], params: JSON.parse(JSON.stringify(j.params || {})), open: open[i] }));
   syncJoins();
-  const snapBtn = $("#snapSeg").querySelector(`[data-v="${st.snap || "bar"}"]`); if (snapBtn) snapBtn.click();
+  if (S.sel >= S.clips.length) S.sel = -1;
+  if (S.loop) { S.loop = null; $("#srcAudio").pause(); }
+  S.snap = st.snap || "bar";
+  $("#snapSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.v === S.snap));
   setMaster(+(st.master || 0));
-  if (st.target) $("#target").value = st.target;
   if (st.fade_in) { $("#fadeInOn").checked = !!st.fade_in.on; $("#fadeIn").value = st.fade_in.s; $("#fadeInLevel").value = st.fade_in.level || 0; }
   if (st.fade_out) { $("#fadeOutOn").checked = !!st.fade_out.on; $("#fadeOut").value = st.fade_out.s; $("#fadeOutLevel").value = st.fade_out.level || 0; }
   syncFades();
+  render();
+}
+function applyState(st) {
+  applyEdit(st);
   const o = st.output || {};
   if (o.folder) $("#folder").value = o.folder;
   if (o.name) $("#saveName").value = o.name;
@@ -639,7 +855,7 @@ async function openProject(f) {
     const r = await api("/api/project/open", { method: "POST", body: f, headers: { "X-Filename": encodeURIComponent(f.name) } }, true);
     const blob = await (await fetch(`/api/song/${r.song.id}/audio`)).blob();
     useSong(r.song, URL.createObjectURL(blob));
-    applyState(r.state);
+    applyState(r.state); resetHistory();
     toast(`Opened project “${f.name}”.`, true);
   } catch (e) { toast("Could not open project: " + e.message); }
   busy(null);
@@ -668,31 +884,13 @@ $("#addBtn").onclick = () => addClip(S.sel >= 0 ? S.sel + 1 : S.clips.length);
 $("#sortBtn").onclick = () => { S.clips.sort((a, b) => a[0] - b[0]); S.sel = -1; render(); };
 $("#clearBtn").onclick = () => { S.clips = []; S.joins = []; S.sel = -1; render(); };
 
-$("#autoBtn").onclick = async () => {
-  if (!S.song) return toast("Open a song first.");
-  busy("Choosing clips…");
-  try {
-    const r = await api("/api/suggest", { id: S.song.id, length: +$("#target").value, keep: S.clips.map(c => [c[0], c[1]]),
-                                           start: S.clips.length ? "any" : "intro", end: "auto" });
-    const old = S.clips;   // keep each kept clip's volume on the new clip that covers it
-    S.clips = r.clips.map(([a, b]) => {
-      let best = null, ov = 0;
-      for (const c of old) { const o = Math.min(b, c[1]) - Math.max(a, c[0]); if (o > ov) { ov = o; best = c; } }
-      return [a, b, best ? gainOf(best) : 0];
-    });
-    S.joins = []; syncJoins(); S.sel = -1;
-    $("#fadeOutOn").checked = !r.natural_end; syncFades();
-    render();
-  } catch (e) { toast(e.message); }
-  busy(null);
-};
-
 $("#renderBtn").onclick = async () => {
   busy("Rendering preview…");
   try {
     const r = await api("/api/render", { id: S.song.id, clips: S.clips.map(c => [c[0], c[1]]),
       gains: S.clips.map(gainOf), master_db: S.master, snap: S.snap,
-      joins: S.joins.map(j => ({ blend: j.blend, beats: j.beats, fx: j.fx, fx_level: j.fx_level, position: "before", hold: 0.5 })),
+      joins: S.joins.map(j => ({ blend: j.blend, beats: j.beats, fx: j.fx, fx_level: j.fx_level,
+                                 position: j.position || "before", hold: (j.hold ?? 50) / 100, params: j.params || {} })),
       fade_out_on: $("#fadeOutOn").checked, fade_out: +$("#fadeOut").value, fade_out_level: +$("#fadeOutLevel").value,
       fade_in_on: $("#fadeInOn").checked, fade_in: +$("#fadeIn").value, fade_in_level: +$("#fadeInLevel").value });
     S.result = r;

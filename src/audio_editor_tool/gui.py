@@ -99,22 +99,9 @@ def _add_song(data: bytes, filename: str, analysis_npz: bytes | None = None) -> 
         "sections": [{"start": float(a.bar_starts[s]), "end": float(a.bar_ends[e]),
                       "label": lab, "energy": float(a.score[s:e + 1].mean())}
                      for s, e, lab in secs],
-        "peaks": _peaks(audio),
+        # ~150 points per second: enough detail for the deepest zoom
+        "peaks": _peaks(audio, int(min(60000, max(2400, a.duration * 150)))),
     }
-
-
-def suggest(req: dict) -> dict:
-    from .planner import Settings, plan
-    from .render import segment_times
-
-    song = SONGS[req["id"]]
-    a = song["a"]
-    cfg = Settings(target=float(req["length"]), keep=[tuple(k[:2]) for k in req.get("keep", [])],
-                   start=req.get("start", "intro"), end=req.get("end", "auto"),
-                   xfade_s=0.5 * a.beat_period(a.duration / 2))
-    p = plan(a, cfg, section_starts={s for s, _, _ in song["secs"]})
-    return {"clips": [[float(t0), float(t1)] for t0, t1 in segment_times(a, p)],
-            "natural_end": p.natural_end}
 
 
 def render(req: dict) -> dict:
@@ -137,7 +124,8 @@ def render(req: dict) -> dict:
         trans.append(Transition(blend=j.get("blend", "crossfade"), xfade_s=max(0.005, x),
                                 position=j.get("position", "before"),
                                 hold=float(j.get("hold", 0.5)), fx=list(j.get("fx", [])),
-                                fx_level=float(j.get("fx_level", 1.0))))
+                                fx_level=float(j.get("fx_level", 1.0)),
+                                params=dict(j.get("params") or {})))
     while len(trans) < len(times) - 1:
         trans.append(Transition(blend="cut"))                 # default: plain cut, no effects
     # Fade-out off: the output ends where the last clip ends.
@@ -417,9 +405,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(handlers[path](req))
             if req.get("id") not in SONGS:
                 return self._json({"error": "Open a song first."}, HTTPStatus.BAD_REQUEST)
-            if path in ("/api/suggest", "/api/render"):
+            if path == "/api/render":
                 with LOCK:
-                    return self._json((suggest if path == "/api/suggest" else render)(req))
+                    return self._json(render(req))
         except Exception as e:
             return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
