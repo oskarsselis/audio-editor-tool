@@ -106,7 +106,7 @@ def _limit(x: np.ndarray, sr: int, ceiling: float = 0.98) -> np.ndarray:
 @dataclass
 class Transition:
     """How one part flows into the next."""
-    blend: str = "crossfade"            # crossfade | eq | overlay
+    blend: str = "crossfade"            # cut | crossfade | eq | overlay
     xfade_s: float = 0.25               # blend / overlap length in seconds
     position: str = "before"            # before | center | after (not used by overlay)
     hold: float = 0.5                   # overlay: share of overlap at full volume
@@ -118,25 +118,30 @@ def render(audio: np.ndarray, sr: int, times: list[tuple[float, float]], natural
            xfade_s: float | list[float], fade_out_s: float, blend: str = "crossfade",
            position: str = "before", hold: float = 0.5,
            fx: list[str] | None = None, beat_s: float | None = None, fade_in_s: float = 0.0,
-           gains_db: list[float] | None = None, master_db: float = 0.0) -> np.ndarray:
+           gains_db: list[float] | None = None, master_db: float = 0.0,
+           fade_in_level: float = 0.0, fade_out_level: float = 0.0) -> np.ndarray:
     """Same settings for every join (CLI). See render_parts for per-join settings."""
     n = len(times)
     xs = xfade_s if isinstance(xfade_s, list) else [xfade_s] * n
     trans = [Transition(blend, xs[i], position, hold, list(fx or [])) for i in range(n - 1)]
     out, _ = render_parts(audio, sr, times, trans, natural_end, fade_out_s, beat_s,
-                          fade_in_s=fade_in_s, gains_db=gains_db, master_db=master_db)
+                          fade_in_s=fade_in_s, gains_db=gains_db, master_db=master_db,
+                          fade_in_level=fade_in_level, fade_out_level=fade_out_level)
     return out
 
 
 def render_parts(audio: np.ndarray, sr: int, times: list[tuple[float, float]],
                  transitions: list[Transition], natural_end: bool, fade_out_s: float,
                  beat_s: float | None = None, fade_in_s: float = 0.0,
-                 gains_db: list[float] | None = None, master_db: float = 0.0
+                 gains_db: list[float] | None = None, master_db: float = 0.0,
+                 fade_in_level: float = 0.0, fade_out_level: float = 0.0
                  ) -> tuple[np.ndarray, list[float]]:
     """Join parts with per-join settings. Returns (audio, cut times in the output in s).
 
     gains_db: volume change per part in dB (0 = unchanged); master_db: whole output.
     Gain changes between parts happen inside the blend, so they are smooth.
+    fade_in_level / fade_out_level: volume (0-1) where the fade-in starts and the
+    fade-out ends; 0 = silent.
     """
     n = len(times)
     g = [10 ** (db / 20) for db in (gains_db or [])] + [1.0] * n
@@ -151,7 +156,7 @@ def render_parts(audio: np.ndarray, sr: int, times: list[tuple[float, float]],
             length += pieces[-1].shape[1]
             break
         tr = transitions[idx]
-        L = max(1, int(tr.xfade_s * sr))
+        L = max(1, int((0.01 if tr.blend == "cut" else tr.xfade_s) * sr))   # cut: 10 ms, no click
         nb = int(times[idx + 1][0] * sr)
         if tr.blend == "overlay":
             pre, post = L, 0
@@ -171,7 +176,8 @@ def render_parts(audio: np.ndarray, sr: int, times: list[tuple[float, float]],
         else:
             xb = audio[:, max(0, nb - pre):nb + post] * g[idx + 1]
             m = min(xa.shape[1], xb.shape[1])
-            mix = _blend(xa[:, :m], xb[:, :m], min(pre, m), sr, tr.blend)
+            mode = "crossfade" if tr.blend == "cut" else tr.blend
+            mix = _blend(xa[:, :m], xb[:, :m], min(pre, m), sr, mode)
             joins.append((length + pre, e, nb, tr))
             skip_in = post
         pieces.append(mix)
@@ -183,16 +189,18 @@ def render_parts(audio: np.ndarray, sr: int, times: list[tuple[float, float]],
         from .fx import apply
         out = apply(out, audio, sr, joins, beat_s or 0.5)
 
+    lo_in = float(np.clip(fade_in_level, 0, 1))
+    lo_out = float(np.clip(fade_out_level, 0, 1))
+    click = min(int(0.01 * sr), out.shape[1])     # 10 ms ramps: no click at a hard edge
     if fade_in_s > 0:
         r = min(int(fade_in_s * sr), out.shape[1])
-        out[:, :r] *= np.sin(np.linspace(0, np.pi / 2, r, dtype=np.float32)) ** 2
-    elif times[0][0] > 0:                        # started mid-song: avoid a click
-        r = min(int(0.01 * sr), out.shape[1])
-        out[:, :r] *= np.linspace(0, 1, r, dtype=np.float32)
-    if not natural_end:
+        curve = np.sin(np.linspace(0, np.pi / 2, r, dtype=np.float32)) ** 2
+        out[:, :r] *= lo_in + (1 - lo_in) * curve
+    if times[0][0] > 0 or (fade_in_s > 0 and lo_in > 0):
+        out[:, :click] *= np.linspace(0, 1, click, dtype=np.float32)
+    if not natural_end and fade_out_s > 0:
         r = min(int(fade_out_s * sr), out.shape[1])
-        out[:, -r:] *= np.cos(np.linspace(0, np.pi / 2, r, dtype=np.float32)) ** 2
-    else:
-        r = min(int(0.01 * sr), out.shape[1])
-        out[:, -r:] *= np.linspace(1, 0, r, dtype=np.float32)
+        curve = np.cos(np.linspace(0, np.pi / 2, r, dtype=np.float32)) ** 2
+        out[:, -r:] *= lo_out + (1 - lo_out) * curve
+    out[:, -click:] *= np.linspace(1, 0, click, dtype=np.float32)
     return _limit(out, sr), [j[0] / sr for j in joins]

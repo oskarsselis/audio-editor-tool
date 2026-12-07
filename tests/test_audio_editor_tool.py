@@ -414,3 +414,42 @@ def test_gui_download_and_security(fake_ytdlp):
             assert e.code == 400 and "valid web address" in json.load(e)["error"]
     finally:
         server.shutdown()
+
+
+def test_fade_levels_and_cut_blend(demo):
+    _, audio, sr, a = demo
+    times = [(23.6, 39.3), (55.1, 70.8)]
+
+    def run(trans=None, **kw):
+        out, cuts = render_parts(audio, sr, times, trans or [Transition(blend="cut")],
+                                 natural_end=False, beat_s=a.bar_len / 4, **kw)
+        return out
+
+    def level(x, a_s, b_s):
+        return np.sqrt(np.mean(x[:, int(a_s * sr):int(b_s * sr)] ** 2))
+
+    # cut: no overlap, so the output is exactly the two clips
+    full = run(fade_out_s=0.0)
+    assert abs(full.shape[1] / sr - (15.7 + 15.7)) < 0.01
+    n = full.shape[1] / sr
+    # fade-out to 50 %: the last moments play at about half volume (-6 dB), not silence
+    half = run(fade_out_s=3.0, fade_out_level=0.5)
+    ratio = level(half, n - 0.3, n - 0.05) / level(full, n - 0.3, n - 0.05)
+    assert 0.45 < ratio < 0.6
+    silent = run(fade_out_s=3.0, fade_out_level=0.0)
+    assert level(silent, n - 0.3, n - 0.05) < 0.1 * level(full, n - 0.3, n - 0.05)
+    # fade-in from 25 %: the first moments play at about a quarter of the volume
+    quarter = run(fade_out_s=0.0, fade_in_s=3.0, fade_in_level=0.25)
+    ratio = level(quarter, 0.02, 0.2) / level(full, 0.02, 0.2)
+    assert 0.2 < ratio < 0.35
+    assert np.abs(quarter[:, :5]).max() < 0.01        # still no click at the very start
+
+
+def test_cli_fade_levels(demo, tmp_path):
+    path, *_ = demo
+    out = tmp_path / "lv.wav"
+    assert cli_main([str(path), "-p", "0:23.6-0:39.3,1:26.6-1:42.3", "--blend", "cut",
+                     "--fade-in", "2", "--fade-in-level", "30", "--end", "fade",
+                     "--fade-out-level", "40", "-o", str(out)]) == 0
+    audio, sr = audio_io.load(out)
+    assert np.abs(audio[:, -int(0.5 * sr):-int(0.1 * sr)]).max() > 0.05    # ends audible

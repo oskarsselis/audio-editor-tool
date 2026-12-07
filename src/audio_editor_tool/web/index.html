@@ -82,7 +82,7 @@
   .icon.on { background: #2a3b66; border-color: var(--accent); color: #dfe7ff; }
   .check { display: inline-flex; align-items: center; gap: 7px; color: var(--text); cursor: pointer; min-width: 92px; }
   .check input { width: 16px; height: 16px; accent-color: var(--accent); }
-  .row input:disabled { opacity: .4; }
+  .row input:disabled, .join input:disabled { opacity: .4; }
   .pct { width: 58px !important; }
   #folder { flex: 1; min-width: 180px; }
   #saveName { width: 170px; }
@@ -160,11 +160,17 @@
       <div class="divider"></div>
       <div class="row">
         <label class="check" title="Fade in the start of the output"><input type="checkbox" id="fadeInOn"> Fade in</label>
-        <input type="number" id="fadeIn" value="2" min="0.1" step="0.5"><span class="hint">s</span>
+        <input type="number" id="fadeIn" value="2" min="0.1" step="0.5"><span class="hint">s from</span>
+        <input type="number" class="pct" id="fadeInLevel" value="0" min="0" max="100" step="5"
+               title="Volume where the fade-in starts (0 % = silent, 100 % = full)"><span class="hint">%</span>
+        <span class="hint" id="fadeInDb"></span>
       </div>
       <div class="row">
         <label class="check" title="Fade out the end of the output"><input type="checkbox" id="fadeOutOn" checked> Fade out</label>
-        <input type="number" id="fadeOut" value="4" min="0.1" step="0.5"><span class="hint">s</span>
+        <input type="number" id="fadeOut" value="4" min="0.1" step="0.5"><span class="hint">s to</span>
+        <input type="number" class="pct" id="fadeOutLevel" value="0" min="0" max="100" step="5"
+               title="Volume where the fade-out ends (0 % = silent, 100 % = full)"><span class="hint">%</span>
+        <span class="hint" id="fadeOutDb"></span>
         <span class="hint" id="fadeOutHint"></span>
       </div>
       <div class="row">
@@ -237,8 +243,9 @@ const FX = [["riser", "Riser", "Noise sweep rising into the next part"],
             ["echo", "Echo", "Tempo-synced echoes of the previous part's last beat"],
             ["sweep", "Sweep", "Drain the bass from the previous part in its last bar"]];
 const PRESETS = {
+  none:    {label: "None (plain cut)", blend: "cut", beats: 0.5, fx: []},
   smooth:  {label: "Smooth (echo + swell)", blend: "crossfade", beats: 0.5, fx: ["echo", "swell"]},
-  clean:   {label: "Clean cut", blend: "crossfade", beats: 0.5, fx: []},
+  clean:   {label: "Short crossfade", blend: "crossfade", beats: 0.5, fx: []},
   riser:   {label: "Build-up (sweep + riser)", blend: "crossfade", beats: 0.5, fx: ["sweep", "riser"]},
   dj:      {label: "DJ blend (bass swap)", blend: "eq", beats: 8, fx: []},
   overlay: {label: "Overlay (start on top)", blend: "overlay", beats: 4, fx: []},
@@ -264,7 +271,7 @@ async function api(path, body, raw) {
   const r = await fetch(path, opts);
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 }
-function newJoin() { const p = PRESETS.smooth; return { preset: "smooth", blend: p.blend, beats: p.beats, fx: [...p.fx], fx_level: 1 }; }
+function newJoin() { const p = PRESETS.none; return { preset: "none", blend: p.blend, beats: p.beats, fx: [...p.fx], fx_level: 1 }; }
 function syncJoins() { while (S.joins.length < S.clips.length - 1) S.joins.push(newJoin()); S.joins.length = Math.max(0, S.clips.length - 1); }
 
 // ---------- snapping ----------
@@ -497,8 +504,9 @@ function joinEl(j, i) {
     `<option value="custom" ${j.preset === "custom" ? "selected" : ""}>Custom</option>`;
   d.innerHTML = `<label>Transition ${i + 1}→${i + 2}<select data-k="preset">${presetOpts}</select></label>
     <label>Blend <select data-k="blend">
-      <option value="crossfade">Crossfade</option><option value="eq">DJ bass swap</option><option value="overlay">Overlay</option></select></label>
-    <label title="Blend length in beats (4 = one bar)">Length <input type="number" data-k="beats" min="0.25" step="0.25" value="${j.beats}"> beats</label>
+      <option value="cut">Cut (no blend)</option><option value="crossfade">Crossfade</option>
+      <option value="eq">DJ bass swap</option><option value="overlay">Overlay</option></select></label>
+    <label title="Blend length in beats (4 = one bar)">Length <input type="number" data-k="beats" min="0.25" step="0.25" value="${j.beats}" ${j.blend === "cut" ? "disabled" : ""}> beats</label>
     <span>${FX.map(([k, n, tip]) => `<button class="chip ${j.fx.includes(k) ? "on" : ""}" data-fx="${k}" title="${tip}">${n}</button>`).join(" ")}</span>
     <label title="Effect volume (100% = normal)">FX vol <input type="range" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_level" style="width:80px">
       <input type="number" class="pct" min="0" max="200" step="5" value="${Math.round(j.fx_level * 100)}" data-k="fx_pct"> %</label>`;
@@ -558,10 +566,17 @@ function segBind(id, key, after) {
 }
 segBind("#snapSeg", "snap");
 function syncFades() {
-  $("#fadeIn").disabled = !$("#fadeInOn").checked; $("#fadeOut").disabled = !$("#fadeOutOn").checked;
-  $("#fadeOutHint").textContent = $("#fadeOutOn").checked ? "" : "Ends where the last clip ends";
+  const inOn = $("#fadeInOn").checked, outOn = $("#fadeOutOn").checked;
+  $("#fadeIn").disabled = $("#fadeInLevel").disabled = !inOn;
+  $("#fadeOut").disabled = $("#fadeOutLevel").disabled = !outOn;
+  for (const [id, hint] of [["#fadeInLevel", "#fadeInDb"], ["#fadeOutLevel", "#fadeOutDb"]]) {
+    let v = parseFloat($(id).value); v = Math.max(0, Math.min(100, isNaN(v) ? 0 : v)); $(id).value = v;
+    $(hint).textContent = v === 0 ? "(silent)" : v === 100 ? "(no change)" : `(${(20 * Math.log10(v / 100)).toFixed(1)} dB)`;
+  }
+  $("#fadeInDb").style.visibility = inOn ? "" : "hidden"; $("#fadeOutDb").style.visibility = outOn ? "" : "hidden";
+  $("#fadeOutHint").textContent = outOn ? "" : "Ends where the last clip ends";
 }
-$("#fadeInOn").onchange = syncFades; $("#fadeOutOn").onchange = syncFades; syncFades();
+["#fadeInOn", "#fadeOutOn", "#fadeInLevel", "#fadeOutLevel"].forEach(id => $(id).onchange = syncFades); syncFades();
 $("#resLoop").onclick = () => { const a = $("#resAudio"); a.loop = !a.loop; $("#resLoop").classList.toggle("on", a.loop); };
 function setMaster(v) { v = Math.max(-60, Math.min(24, isNaN(v) ? 0 : v)); S.master = v;
   $("#masterDb").value = v; $("#masterRange").value = Math.max(-24, Math.min(12, v)); }
@@ -597,8 +612,8 @@ function getState() {
     clips: S.clips.map(c => [c[0], c[1], gainOf(c)]),
     joins: S.joins.map(j => ({ preset: j.preset, blend: j.blend, beats: j.beats, fx: [...j.fx], fx_level: j.fx_level })),
     snap: S.snap, master: S.master, target: +$("#target").value,
-    fade_in: { on: $("#fadeInOn").checked, s: +$("#fadeIn").value },
-    fade_out: { on: $("#fadeOutOn").checked, s: +$("#fadeOut").value },
+    fade_in: { on: $("#fadeInOn").checked, s: +$("#fadeIn").value, level: +$("#fadeInLevel").value },
+    fade_out: { on: $("#fadeOutOn").checked, s: +$("#fadeOut").value, level: +$("#fadeOutLevel").value },
     output: { folder: $("#folder").value, name: $("#saveName").value, format: $("#saveFmt").value },
   };
 }
@@ -609,8 +624,8 @@ function applyState(st) {
   const snapBtn = $("#snapSeg").querySelector(`[data-v="${st.snap || "bar"}"]`); if (snapBtn) snapBtn.click();
   setMaster(+(st.master || 0));
   if (st.target) $("#target").value = st.target;
-  if (st.fade_in) { $("#fadeInOn").checked = !!st.fade_in.on; $("#fadeIn").value = st.fade_in.s; }
-  if (st.fade_out) { $("#fadeOutOn").checked = !!st.fade_out.on; $("#fadeOut").value = st.fade_out.s; }
+  if (st.fade_in) { $("#fadeInOn").checked = !!st.fade_in.on; $("#fadeIn").value = st.fade_in.s; $("#fadeInLevel").value = st.fade_in.level || 0; }
+  if (st.fade_out) { $("#fadeOutOn").checked = !!st.fade_out.on; $("#fadeOut").value = st.fade_out.s; $("#fadeOutLevel").value = st.fade_out.level || 0; }
   syncFades();
   const o = st.output || {};
   if (o.folder) $("#folder").value = o.folder;
@@ -678,8 +693,8 @@ $("#renderBtn").onclick = async () => {
     const r = await api("/api/render", { id: S.song.id, clips: S.clips.map(c => [c[0], c[1]]),
       gains: S.clips.map(gainOf), master_db: S.master, snap: S.snap,
       joins: S.joins.map(j => ({ blend: j.blend, beats: j.beats, fx: j.fx, fx_level: j.fx_level, position: "before", hold: 0.5 })),
-      fade_out_on: $("#fadeOutOn").checked, fade_out: +$("#fadeOut").value,
-      fade_in_on: $("#fadeInOn").checked, fade_in: +$("#fadeIn").value });
+      fade_out_on: $("#fadeOutOn").checked, fade_out: +$("#fadeOut").value, fade_out_level: +$("#fadeOutLevel").value,
+      fade_in_on: $("#fadeInOn").checked, fade_in: +$("#fadeIn").value, fade_in_level: +$("#fadeInLevel").value });
     S.result = r;
     const blob = await (await fetch(`/api/result/${r.rid}`)).blob();
     setSrc($("#resAudio"), URL.createObjectURL(blob));

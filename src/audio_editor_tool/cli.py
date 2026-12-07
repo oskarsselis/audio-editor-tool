@@ -54,8 +54,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="outro: keep the real ending; fade: fade out; auto: choose best (default)")
     ap.add_argument("--xfade", type=float, default=0.5, metavar="BEATS",
                     help="crossfade length in beats (default 0.5; 4 = one bar)")
-    ap.add_argument("--blend", choices=["crossfade", "eq", "overlay"], default="crossfade",
-                    help="crossfade: plain equal-power; eq: DJ-style bass swap; overlay: next part "
+    ap.add_argument("--blend", choices=["cut", "crossfade", "eq", "overlay"], default="crossfade",
+                    help="cut: plain cut, no blend; crossfade: plain equal-power; eq: DJ-style bass swap; overlay: next part "
                          "starts at full volume under the end of the previous one (--xfade = overlap)")
     ap.add_argument("--hold", type=float, default=0.5, metavar="0-1",
                     help="overlay: share of the overlap where the previous part stays at full volume")
@@ -73,6 +73,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="fade-out length when not using the real ending (default 4)")
     ap.add_argument("--fade-in", type=float, default=0.0, metavar="SEC",
                     help="fade in the start of the output (default 0 = no fade)")
+    ap.add_argument("--fade-in-level", type=float, default=0.0, metavar="PCT",
+                    help="volume where the fade-in starts, 0-100%% (default 0 = silent)")
+    ap.add_argument("--fade-out-level", type=float, default=0.0, metavar="PCT",
+                    help="volume where the fade-out ends, 0-100%% (default 0 = silent)")
     ap.add_argument("--gains", metavar="DB,DB,...",
                     help="volume change per part in dB, in play order, e.g. 0,-3,2")
     ap.add_argument("--master-gain", type=float, default=0.0, metavar="DB",
@@ -155,7 +159,8 @@ def finish(args, audio, sr, a, beat, times, joins, natural_end) -> int:
     beat_s = a.beat_period(times[0][1])
     out = render(audio, sr, times, natural_end, xfades, args.fade_out,
                  blend=args.blend, position=args.blend_pos, hold=args.hold, fx=fx, beat_s=beat_s,
-                 fade_in_s=args.fade_in, gains_db=gains, master_db=args.master_gain)
+                 fade_in_s=args.fade_in, gains_db=gains, master_db=args.master_gain,
+                 fade_in_level=args.fade_in_level / 100, fade_out_level=args.fade_out_level / 100)
 
     in_path = Path(args.input)
     out_path = Path(args.output) if args.output else in_path.with_name(
@@ -173,8 +178,8 @@ def finish(args, audio, sr, a, beat, times, joins, natural_end) -> int:
         print(f"  blend: {args.blend}, {args.xfade:g} beats ({xfade_s:.2f}s), {where}"
               + (f", fx: {', '.join(fx)}" if fx else ""))
     if args.fade_in:
-        print(f"  start: {args.fade_in:g}s fade-in")
-    print(f"  ending: {'original outro' if natural_end else f'{args.fade_out:g}s fade-out'}")
+        print(f"  start: {args.fade_in:g}s fade-in from {args.fade_in_level:g}%")
+    print(f"  ending: {'original outro' if natural_end else f'{args.fade_out:g}s fade-out to {args.fade_out_level:g}%'}")
     if gains or args.master_gain:
         print(f"  volume: parts {gains or 'unchanged'} dB, master {args.master_gain:+g} dB")
     target = f", target {fmt(args.length)}" if args.length else ""

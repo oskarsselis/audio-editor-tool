@@ -92,13 +92,13 @@ The editor opens in its own window. To stop the editor, close the window.
 | **Sections** | The letters above the waveform show the song sections. The same letter shows similar music. |
 | **Clip buttons** | ▶ plays the clip one time. ⟳ plays the clip again and again. ↑ and ↓ change the play order. **+** adds a clip after the clip. ✕ removes the clip. |
 | **Vol** | Changes the volume of one clip, in dB. 0 dB is the original volume. |
-| **Transition preset** | Sets the blend and the effects with one selection. |
-| **Blend** | **Crossfade**: a short fade into the first beat of the next clip. **DJ bass swap**: the high frequencies blend, and the bass changes on the beat. **Overlay**: the next clip starts under the end of the previous clip. |
+| **Transition preset** | Sets the blend and the effects with one selection. A new transition uses **None (plain cut)**: no blend and no effects. |
+| **Blend** | **Cut**: the next clip starts directly, without a blend. **Crossfade**: a short fade into the first beat of the next clip. **DJ bass swap**: the high frequencies blend, and the bass changes on the beat. **Overlay**: the next clip starts under the end of the previous clip. |
 | **Length** | The length of the blend, in beats. 4 beats are 1 bar. |
 | **Effects** | **Riser**: a noise sound that increases into the next clip. **Swell**: a reverse reverb into the next clip. **Echo**: echoes of the last beat of the previous clip. **Sweep**: removes the bass before the transition. |
 | **FX vol** | The volume of the effects, in percent. 100 % is the normal volume. |
 | **Auto-pick** | Selects clips for a target length. The tool keeps the clips that are in the list. |
-| **Fade in**, **Fade out** | Select the checkbox to fade the start or the end of the output. Type the fade length in seconds. If **Fade out** is off, the output stops at the end of the last clip. |
+| **Fade in**, **Fade out** | Select the checkbox to fade the start or the end of the output. Type the fade length in seconds. Type the volume where the fade-in starts or where the fade-out stops, in percent: 0 % is silent, 100 % is the full volume. If **Fade out** is off, the output stops at the end of the last clip. |
 | **Master volume** | Changes the volume of the full output, in dB. A limiter prevents clipping. |
 | **⟳** (result) | Plays the result again and again. |
 | **Save to** | The output folder. Click **Browse** to select a folder, or type the path. The tool does not overwrite a file. It adds a number to the new file name. |

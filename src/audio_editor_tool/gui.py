@@ -139,13 +139,15 @@ def render(req: dict) -> dict:
                                 hold=float(j.get("hold", 0.5)), fx=list(j.get("fx", [])),
                                 fx_level=float(j.get("fx_level", 1.0))))
     while len(trans) < len(times) - 1:
-        trans.append(Transition(fx=["echo", "swell"]))
+        trans.append(Transition(blend="cut"))                 # default: plain cut, no effects
     # Fade-out off: the output ends where the last clip ends.
     fade_out = float(req.get("fade_out", 4.0)) if req.get("fade_out_on", True) else 0.0
     fade_in = float(req.get("fade_in", 0.0)) if req.get("fade_in_on", True) else 0.0
+    pct = lambda k: min(100.0, max(0.0, float(req.get(k, 0.0)))) / 100   # 0-100 % -> 0-1
     out, cuts = render_parts(audio, sr, times, trans, natural_end=fade_out <= 0,
                              fade_out_s=fade_out, beat_s=a.beat_period(times[0][1]),
-                             fade_in_s=fade_in,
+                             fade_in_s=fade_in, fade_in_level=pct("fade_in_level"),
+                             fade_out_level=pct("fade_out_level"),
                              gains_db=[float(x) for x in req.get("gains", [])],
                              master_db=float(req.get("master_db", 0.0)))
     rid = uuid.uuid4().hex[:10]
