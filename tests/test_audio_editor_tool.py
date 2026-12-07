@@ -15,8 +15,7 @@ import pytest
 from audio_editor_tool import audio_io
 from audio_editor_tool.analysis import analyze, sections
 from audio_editor_tool.cli import main as cli_main, parse_range, parse_time
-from audio_editor_tool.planner import Settings, plan
-from audio_editor_tool.render import Transition, render_parts, segment_times
+from audio_editor_tool.render import Transition, render_parts
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,16 +46,6 @@ def test_analysis_finds_tempo_and_sections(demo):
     assert any(abs(t - 23.6) < 0.3 for t in starts)
 
 
-def test_plan_hits_target_and_keeps_parts(demo):
-    _, _, _, a = demo
-    keep = (72.0, 85.0)
-    p = plan(a, Settings(target=75, keep=[keep]))
-    times = segment_times(a, p)
-    total = sum(t1 - t0 for t0, t1 in times)
-    assert abs(total - 75) < 8
-    assert any(t0 <= keep[0] + 2 and t1 >= keep[1] - 2 for t0, t1 in times)
-
-
 def test_render_three_clips_with_effects(demo):
     _, audio, sr, a = demo
     times = [(23.6, 39.3), (55.1, 63.0), (86.6, 102.3)]
@@ -74,11 +63,20 @@ def test_cli_writes_output(demo, tmp_path):
     path, *_ = demo
     out = tmp_path / "short.wav"
     plan_json = tmp_path / "plan.json"
-    assert cli_main([str(path), "-l", "60", "-o", str(out), "--fx", "echo,swell",
-                     "--plan-json", str(plan_json)]) == 0
+    assert cli_main([str(path), "-p", "0:07.9-0:23.6,1:26.6-1:42.3", "-o", str(out),
+                     "--fx", "echo,swell", "--plan-json", str(plan_json)]) == 0
     audio, sr = audio_io.load(out)
-    assert 50 < audio.shape[1] / sr < 70
-    assert json.loads(plan_json.read_text())["parts"]
+    assert 30 < audio.shape[1] / sr < 33
+    plan = json.loads(plan_json.read_text())
+    assert len(plan["parts"]) == 2 and len(plan["transition_match"]) == 1
+
+
+def test_cli_needs_parts(demo, capsys):
+    path, *_ = demo
+    for argv in ([str(path)], [str(path), "-l", "60"], [str(path), "-p", "1:00"]):
+        with pytest.raises(SystemExit) as e:
+            cli_main(argv)
+        assert e.value.code == 2                       # argparse usage error, no work done
 
 
 def test_gui_server_round_trip(demo):

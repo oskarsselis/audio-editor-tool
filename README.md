@@ -110,10 +110,10 @@ The editor opens in its own window. To stop the editor, close the window.
 
 The command line makes an edit without the editor window.
 
-Make a 90-second edit. The tool selects the clips:
+Show the sections of a song, to help you select the clips:
 
 ```bash
-uv run audio-editor-tool song.mp3 -l 1:30
+uv run audio-editor-tool song.mp3 --analyze
 ```
 
 Make an edit from two clips, with echo and swell effects and a fade-out:

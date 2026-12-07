@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .analysis import Analysis
-from .planner import Plan
 
 
 def _refine(a: Analysis, t: float, window: float = 0.04) -> float:
@@ -22,16 +21,6 @@ def _refine(a: Analysis, t: float, window: float = 0.04) -> float:
     if seg.max() < 2 * np.median(env):
         return t
     return (lo + int(np.argmax(seg))) * hop - 0.005   # land just before the transient
-
-
-def segment_times(a: Analysis, p: Plan) -> list[tuple[float, float]]:
-    times = []
-    for idx, (s, e) in enumerate(p.segments):
-        t0 = 0.0 if s == 0 else _refine(a, a.bar_starts[s])
-        last = idx == len(p.segments) - 1
-        t1 = a.duration if (last and p.natural_end) else _refine(a, a.bar_ends[e])
-        times.append((t0, t1))
-    return times
 
 
 def overlap_len(a: Analysis, t_end: float, beats: float) -> float:

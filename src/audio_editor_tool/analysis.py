@@ -183,3 +183,26 @@ def sections(a: Analysis, min_bars: int = 4) -> list[tuple[int, int, str]]:
                 break
         labels.append(label or chr(ord("A") + len(set(labels))))
     return [(s, e, lab) for (s, e), lab in zip(segs, labels)]
+
+
+def _shift(m: np.ndarray, di: int, dj: int) -> np.ndarray:
+    """out[i, j] = m[i + di, j + dj] (nan when out of range)."""
+    n = m.shape[0]
+    out = np.full_like(m, np.nan)
+    i0, i1 = max(0, -di), min(n, n - di)
+    j0, j1 = max(0, -dj), min(n, n - dj)
+    out[i0:i1, j0:j1] = m[i0 + di:i1 + di, j0 + dj:j1 + dj]
+    return out
+
+
+def jump_match(a: Analysis) -> np.ndarray:
+    """match[i, j]: how well 'play bar i, then jump to bar j' imitates the original.
+
+    Compares bar j with bar i+1 (what would have played) and bar j-1 with bar i
+    (lead-in), plus one more bar of context each side.
+    """
+    s = a.sim
+    stack = np.stack([_shift(s, 1, 0), _shift(s, 2, 1), _shift(s, 0, -1), _shift(s, -1, -2)])
+    w = np.array([0.35, 0.15, 0.35, 0.15])[:, None, None]
+    valid = ~np.isnan(stack)
+    return np.nansum(np.nan_to_num(stack) * w, axis=0) / np.maximum((valid * w).sum(axis=0), 1e-9)
